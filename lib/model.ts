@@ -1,7 +1,11 @@
 // The token radar's model: one snapshot of the protocol universe in, one ranked board out.
 //
-// The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and adds the
-// pre-token protocols below the watchlist floor that pass the same exclusion rule the watchlist uses:
+// The board covers every slug in the snapshot's watchlist (the floor, never a ceiling), adds the
+// pre-token protocols below the watchlist floor that pass the same exclusion rule the watchlist uses,
+// and adds a third tier: pre-token protocols at or above the floor that are not on the watchlist and
+// pass every exclusion check the snapshot allows. That tier is labelled as its own tier, never as
+// watchlist: the snapshot carries no parentProtocol field, so the watchlist's parent check cannot be
+// replicated for those rows, and the dashboard says so.
 // a wrapped, staked or bridged product of a token that already trades is never ranked as a launch.
 // A protocol is pre-token when its index entry records no token (no market cap, no CoinGecko id, no
 // symbol); the snapshot's live-token protocols are kept apart and shown as the market's own values,
@@ -17,7 +21,8 @@
 //   maturity       = 0.6 + min(age_days, 1460) / 1460 * 0.55   (age_days unknown: 365)
 //   implied        = max(1, round(tvl_usd * sizeMultiple * growthMult * maturity))
 //   low / high     = implied / INTERVAL_FACTOR, implied * INTERVAL_FACTOR
-//   token odds     = the share of peer protocols in the same age band that record a token
+//   token odds     = the share of peer protocols in the same finer age band that record a token,
+//                    with the band and its peer count shown beside the value (peer-2: six bands)
 //
 // How the size multiple was fitted (see MODEL_VALIDATION below and scratch/analyze.mjs, which
 // reproduces every number from the sealed snapshot):
@@ -99,8 +104,11 @@ export const MODEL: ModelConstants = {
   interval_factor: 3.76,
 };
 
-/** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'peer-1';
+/** The model's version label: the dashboard names it and the rules quote it. peer-2 keeps the
+ * peer-1 size fit (same constants, same held-out numbers) and refines two things: the token
+ * odds use six age bands with peer counts instead of three, and the board adds an above-floor
+ * tier of pre-token protocols that are not on the watchlist. */
+export const MODEL_VERSION = 'peer-2';
 
 /** The fitted model's validation, measured on the sealed snapshot's 128 peer comps. */
 export const MODEL_VALIDATION = {
@@ -122,15 +130,29 @@ export const MODEL_VALIDATION = {
   /** Growth and age do not predict the comps' ratios (Pearson r on log10 ratio). */
   growth_correlation: -0.149,
   age_correlation: -0.004,
-  /** Peer token rates by age band (share of protocols in the band that record a token). */
-  token_rate_young: 0.264,
-  token_rate_mid: 0.387,
-  token_rate_old: 0.679,
+  /** Peer token rates by finer age band: the share of protocols in the band that record a
+   * token, with the peer count, so a row's odds are visibly computed from its peers, not
+   * filled in. Rates are raw peer shares, not smoothed: the 90–180d band is small (n=34)
+   * and its rate is honestly lower than the <90d band's. Unknown age takes the overall
+   * rate (54.9%): the unknown-age bucket is dominated by token protocols, so its raw
+   * 78.8% is not a fair peer rate for a protocol that records no token. */
+  token_bands: [
+    { label: '<90d', rate: 0.302, peers: 53, with_token: 16 },
+    { label: '90-180d', rate: 0.206, peers: 34, with_token: 7 },
+    { label: '180-365d', rate: 0.397, peers: 73, with_token: 29 },
+    { label: '365-730d', rate: 0.384, peers: 185, with_token: 71 },
+    { label: '730-1095d', rate: 0.547, peers: 137, with_token: 75 },
+    { label: '>1095d', rate: 0.791, peers: 163, with_token: 129 },
+  ],
   token_rate_unknown: 0.549,
 };
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 300;
+
+/** How many pre-token protocols at or above the floor, not on the watchlist, the above-floor
+ * tier carries, by TVL. Only 20 pass the snapshot-visible exclusion rule, so the cap does not bind. */
+export const ABOVE_FLOOR_ROWS = 300;
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -156,6 +178,9 @@ export interface BoardRow {
   gecko_id: string | null;
   symbol: string | null;
   token_status: 'pre-token';
+  /** Which tier of the board this row is: the watchlist, the early radar below the floor,
+   * or the above-floor tier of pre-token protocols that are not on the watchlist. */
+  tier: 'watchlist' | 'early' | 'above-floor';
   age_days: number | null;
   implied_value_usd: number;
   /** The model's interval: the true value is typically within INTERVAL_FACTOR of the point estimate. */
@@ -163,6 +188,10 @@ export interface BoardRow {
   value_high_usd: number;
   /** Peer token rate: the share of protocols in this row's age band that record a token. */
   token_odds: number;
+  /** The age band the odds come from, and how many peers are in it. */
+  token_odds_band: string;
+  token_odds_peers: number;
+  token_odds_with_token: number;
   model: {
     size_multiple: number;
     growth_pct: number;
@@ -190,6 +219,10 @@ export interface RadarRow {
   value_low_usd: number;
   value_high_usd: number;
   token_odds: number;
+  token_odds_band: string;
+  token_odds_peers: number;
+  token_odds_with_token: number;
+  tier: 'watchlist' | 'early' | 'above-floor';
   size_multiple: number;
   growth_multiplier: number;
   maturity_multiplier: number;
@@ -214,6 +247,13 @@ export interface Integrity {
   excluded_by_reason: Record<string, number>;
   /** Pre-token protocols below the floor that were rankable. */
   rankable_early: number;
+  /** Pre-token protocols at or above the floor that are not on the watchlist. */
+  above_floor_total: number;
+  /** Of those, how many pass the snapshot-visible exclusion rule (the board's above-floor tier). */
+  above_floor_ranked: number;
+  /** Of those, how many fail a visible rule, and why. */
+  above_floor_excluded: number;
+  above_floor_excluded_by_reason: Record<string, number>;
 }
 
 /** Everything the dashboard needs: the board, the live set, and the model it runs. */
@@ -227,6 +267,8 @@ export interface RadarData {
   watchlist_size: number;
   board_size: number;
   early_size: number;
+  /** Pre-token rows at or above the floor that are not on the watchlist (the above-floor tier). */
+  above_floor_size: number;
   live_size: number;
   integrity: Integrity;
   rows: RadarRow[];
@@ -264,17 +306,29 @@ export function sizeMultiple(tvlUsd: number, model: ModelConstants): number {
 }
 
 /**
- * The peer token rate for an age: the share of protocols in the same age band that record a token.
- * Bands: under 180 days 26.4%, 180–730 days 38.7%, over 730 days 67.9%. Unknown age takes the
- * overall rate (54.9%): the unknown-age bucket is dominated by token protocols, so its raw share
- * is not a fair peer rate for a protocol that records no token. Shown beside the value, never
- * folded into it: it is a base rate from peers' records, not a forecast for this protocol.
+ * The peer token rate for an age: the share of protocols in the same finer age band that
+ * record a token, with the band and its peer count, so the odds are visibly computed from
+ * peers' records. Unknown age takes the overall rate (54.9% of all 758 protocols): the
+ * unknown-age bucket is dominated by token protocols, so its raw share is not a fair peer
+ * rate for a protocol that records no token. Shown beside the value, never folded into it:
+ * it is a base rate from peers' records, not a forecast for this protocol.
  */
+export function tokenOddsDetail(age: number | null): { odds: number; band: string; peers: number; with_token: number } {
+  if (age === null) return { odds: MODEL_VALIDATION.token_rate_unknown, band: 'unknown age', peers: 758, with_token: 416 };
+  const bands = MODEL_VALIDATION.token_bands;
+  const band =
+    age < 90 ? bands[0]! :
+    age < 180 ? bands[1]! :
+    age < 365 ? bands[2]! :
+    age <= 730 ? bands[3]! :
+    age <= 1095 ? bands[4]! :
+    bands[5]!;
+  return { odds: band.rate, band: band.label, peers: band.peers, with_token: band.with_token };
+}
+
+/** The peer token rate for an age, as a bare number. */
 export function tokenOdds(age: number | null): number {
-  if (age === null) return MODEL_VALIDATION.token_rate_unknown;
-  if (age < 180) return MODEL_VALIDATION.token_rate_young;
-  if (age <= 730) return MODEL_VALIDATION.token_rate_mid;
-  return MODEL_VALIDATION.token_rate_old;
+  return tokenOddsDetail(age).odds;
 }
 
 /** The multipliers, the interval and the implied value one protocol gets under `model`. */
@@ -288,6 +342,9 @@ export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: Mo
   maturityMult: number;
   age: number | null;
   odds: number;
+  odds_band: string;
+  odds_peers: number;
+  odds_with_token: number;
 } {
   const age = ageDays(asOf, protocol.listed_at);
   const sizeMult = sizeMultiple(protocol.tvl_usd, model);
@@ -300,8 +357,8 @@ export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: Mo
   const implied = Math.max(1, Math.round(protocol.tvl_usd * sizeMult * growthMult * maturityMult));
   const low = Math.max(1, Math.round(implied / model.interval_factor));
   const high = Math.max(implied, Math.round(implied * model.interval_factor));
-  const odds = tokenOdds(age);
-  return { implied, low, high, sizeMult, growthPct, growthMult, maturityMult, age, odds };
+  const odds = tokenOddsDetail(age);
+  return { implied, low, high, sizeMult, growthPct, growthMult, maturityMult, age, odds: odds.odds, odds_band: odds.band, odds_peers: odds.peers, odds_with_token: odds.with_token };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -353,11 +410,15 @@ export interface BoardSummary {
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
   const index = bySlug(snapshot.protocols);
   const chosen = new Map<string, SnapshotProtocol>();
+  const tierOf = new Map<string, 'watchlist' | 'early' | 'above-floor'>();
   // The watchlist is the floor: every slug, even one the snapshot no longer carries (it cannot, but the
   // board's coverage is the gate's row and is never gambled on a missing record).
   for (const slug of snapshot.watchlist) {
     const p = index.get(slug);
-    if (p !== undefined) chosen.set(slug, p);
+    if (p !== undefined) {
+      chosen.set(slug, p);
+      tierOf.set(slug, 'watchlist');
+    }
   }
   // The early radar: pre-token protocols below the watchlist floor, by TVL, capped, and only those
   // the exclusion rule passes. Never a replacement for a watchlist row: a chosen protocol stays chosen.
@@ -365,7 +426,22 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     .filter((p) => !chosen.has(p.slug) && isRankable(p) && p.tvl_usd < snapshot.floor_usd)
     .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
     .slice(0, EARLY_ROWS);
-  for (const p of early) chosen.set(p.slug, p);
+  for (const p of early) {
+    chosen.set(p.slug, p);
+    tierOf.set(p.slug, 'early');
+  }
+  // The above-floor tier: pre-token protocols at or above the floor that are not on the watchlist
+  // and pass every exclusion check the snapshot allows, by TVL. They are a separate tier, not
+  // watchlist rows: the snapshot carries no parentProtocol field, so the watchlist's parent
+  // check cannot be replicated for them, and the dashboard says so. 20 pass; 72 fail a visible rule.
+  const aboveFloor = snapshot.protocols
+    .filter((p) => !chosen.has(p.slug) && isRankable(p) && p.tvl_usd >= snapshot.floor_usd)
+    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
+    .slice(0, ABOVE_FLOOR_ROWS);
+  for (const p of aboveFloor) {
+    chosen.set(p.slug, p);
+    tierOf.set(p.slug, 'above-floor');
+  }
 
   const scored = [...chosen.values()].map((p) => {
     const v = impliedValue(p, snapshot.as_of, model);
@@ -385,11 +461,15 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     gecko_id: s.p.gecko_id,
     symbol: s.p.symbol,
     token_status: 'pre-token',
+    tier: tierOf.get(s.p.slug) ?? 'early',
     age_days: s.v.age,
     implied_value_usd: s.v.implied,
     value_low_usd: s.v.low,
     value_high_usd: s.v.high,
     token_odds: s.v.odds,
+    token_odds_band: s.v.odds_band,
+    token_odds_peers: s.v.odds_peers,
+    token_odds_with_token: s.v.odds_with_token,
     model: {
       size_multiple: round4(s.v.sizeMult),
       growth_pct: s.v.growthPct,
@@ -563,21 +643,35 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
     }));
 }
 
-/** What the board left out below the floor, and why. */
+/** What the board left out below the floor, and why — plus the above-floor tier's own account. */
 export function integrityOf(snapshot: Snapshot): Integrity {
   const watchSet = new Set(snapshot.watchlist);
-  const early = snapshot.protocols.filter((p) => !watchSet.has(p.slug) && isPreToken(p) && p.tvl_usd < snapshot.floor_usd);
-  const byReason: Record<string, number> = {};
-  let rankable = 0;
-  for (const p of early) {
-    const reason = exclusionReason(p);
-    if (reason === null) {
-      rankable++;
-    } else {
-      byReason[reason] = (byReason[reason] ?? 0) + 1;
+  const split = (list: SnapshotProtocol[]): { rankable: number; excluded: number; byReason: Record<string, number> } => {
+    const byReason: Record<string, number> = {};
+    let rankable = 0;
+    for (const p of list) {
+      const reason = exclusionReason(p);
+      if (reason === null) {
+        rankable++;
+      } else {
+        byReason[reason] = (byReason[reason] ?? 0) + 1;
+      }
     }
-  }
-  return { excluded_early: early.length - rankable, excluded_by_reason: byReason, rankable_early: rankable };
+    return { rankable, excluded: list.length - rankable, byReason };
+  };
+  const early = snapshot.protocols.filter((p) => !watchSet.has(p.slug) && isPreToken(p) && p.tvl_usd < snapshot.floor_usd);
+  const below = split(early);
+  const above = snapshot.protocols.filter((p) => !watchSet.has(p.slug) && isPreToken(p) && p.tvl_usd >= snapshot.floor_usd);
+  const aboveSplit = split(above);
+  return {
+    excluded_early: below.excluded,
+    excluded_by_reason: below.byReason,
+    rankable_early: below.rankable,
+    above_floor_total: above.length,
+    above_floor_ranked: aboveSplit.rankable,
+    above_floor_excluded: aboveSplit.excluded,
+    above_floor_excluded_by_reason: aboveSplit.byReason,
+  };
 }
 
 /** A board row's compact form for data.js, with the farm plan generated in the page. */
@@ -597,6 +691,10 @@ export function radarRow(row: BoardRow): RadarRow {
     value_low_usd: row.value_low_usd,
     value_high_usd: row.value_high_usd,
     token_odds: row.token_odds,
+    token_odds_band: row.token_odds_band,
+    token_odds_peers: row.token_odds_peers,
+    token_odds_with_token: row.token_odds_with_token,
+    tier: row.tier,
     size_multiple: row.model.size_multiple,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
@@ -607,7 +705,8 @@ export function radarRow(row: BoardRow): RadarRow {
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
-  const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
+  const early = board.filter((r) => r.tier === 'early').length;
+  const aboveFloor = board.filter((r) => r.tier === 'above-floor').length;
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -618,6 +717,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     early_size: early,
+    above_floor_size: aboveFloor,
     live_size: live.length,
     integrity: integrityOf(snapshot),
     rows: board.map(radarRow),
