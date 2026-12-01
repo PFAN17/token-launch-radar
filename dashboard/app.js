@@ -152,10 +152,9 @@
     ].map(stepText);
   }
 
-  // A row is on the watchlist exactly when it clears the floor: the board's early rows are all
-  // below the floor by construction, and every board row is pre-token and passes the exclusion
-  // rule, so TVL at or above the floor is the watchlist, no list of names needed.
-  function isWatchlist(row) { return row.tvl_usd >= DATA.floor_usd; }
+  // A row is on the watchlist exactly when the model says so: the tier is explicit, because
+  // the above-floor tier also clears the floor and must never be mislabelled as watchlist.
+  function isWatchlist(row) { return row.tier === 'watchlist'; }
 
   // ---- state, hash, filtering -------------------------------------------
   function readHash() {
@@ -227,11 +226,11 @@
     var top = DATA.rows[0];
     return '<section class="lede"><h2>' + DATA.watchlist_size + ' watchlist protocols, ranked by what a token would be worth</h2>' +
       '<p>The watchlist is the floor: every protocol with at least ' + fmtUsd(DATA.floor_usd) + ' of TVL and no token on record. ' +
-      'The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. Implied value is a fitted model, not a promise: ' +
+      'The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor, and ' + DATA.above_floor_size + ' more at or above the floor that pass every check the snapshot allows. Implied value is a fitted model, not a promise: ' +
       'the strongest row, ' + esc(top ? top.name : '') + ', is valued at ' + fmtUsd(top ? top.implied_value_usd : 0) + ' — and the page shows the interval it could really land in.</p>' +
       '<div class="kpis">' +
       '<div class="kpi"><span>Watchlist covered</span><b class="green">' + DATA.watchlist_size + ' / ' + DATA.watchlist_size + '</b><small>every watchlist slug is on the board</small></div>' +
-      '<div class="kpi"><span>Pre-token rows scored</span><b>' + DATA.board_size + '</b><small>' + DATA.early_size + ' early rows below the floor</small></div>' +
+      '<div class="kpi"><span>Pre-token rows scored</span><b>' + DATA.board_size + '</b><small>' + DATA.early_size + ' early + ' + DATA.above_floor_size + ' above-floor</small></div>' +
       '<div class="kpi"><span>Live-token set aside</span><b>' + DATA.live_size + '</b><small>shown with the market\u2019s own value</small></div>' +
       '<div class="kpi"><span>Excluded below the floor</span><b>' + DATA.integrity.excluded_early + '</b><small>wrapped, staked or bridged products</small></div>' +
       '<div class="kpi"><span>Snapshot</span><b>' + esc(DATA.as_of) + '</b><small>DefiLlama, ' + DATA.rows.length + ' protocols in scope</small></div>' +
@@ -277,7 +276,7 @@
       var chains = (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain');
       return '<tr data-slug="' + esc(r.slug) + '" data-selected="' + (state.selected === r.slug) + '" tabindex="0">' +
         '<td class="num">' + r.rank + '</td>' +
-        '<td><div class="name"><b>' + esc(r.name) + (isWatchlist(r) ? '<span class="tag">WATCHLIST</span>' : '') + '</b>' +
+        '<td><div class="name"><b>' + esc(r.name) + (isWatchlist(r) ? '<span class="tag">WATCHLIST</span>' : r.tier === 'above-floor' ? '<span class="tag tag-amber">ABOVE-FLOOR</span>' : '') + '</b>' +
         '<span class="sub">' + esc(r.category || 'Other') + ' on ' + esc(chains) + '</span></div></td>' +
         '<td class="num">' + fmtUsd(r.tvl_usd) + '</td>' +
         '<td class="num ' + gcls + '">' + growth + '</td>' +
@@ -285,7 +284,8 @@
         '<td><div class="implied"><div class="bar" aria-hidden="true"><i style="width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%"></i></div>' +
         '<span class="num">' + fmtUsd(r.implied_value_usd) + '</span></div>' +
         '<div class="sub" style="text-align:right">' + fmtUsd(r.value_low_usd) + ' \u2013 ' + fmtUsd(r.value_high_usd) + '</div></td>' +
-        '<td class="num"><span class="odds">' + fmtOdds(r.token_odds) + '</span></td></tr>';
+        '<td class="num"><span class="odds">' + fmtOdds(r.token_odds) + '</span>' +
+        '<div class="sub">' + esc(r.token_odds_band) + ' &middot; ' + r.token_odds_with_token + '/' + r.token_odds_peers + ' peers</div></td></tr>';
     }).join('');
     return '<div class="panel"><div class="table-wrap"><table>' +
       '<caption>Pre-token protocols, strongest implied value first. Select a row for its model breakdown and farm plan.</caption>' +
@@ -311,7 +311,8 @@
   // ---- model sandbox, integrity, model page --------------------------------
   function sandboxHtml() {
     var m = DATA.model;
-    return '<section class="block"><h2>Model sandbox — change the constants, watch the board move</h2>' +
+    var v = DATA.model_validation;
+    return '<section class="block" id="sandbox"><h2>Model sandbox — change the constants, watch the board move</h2>' +
       '<p>The sandbox recomputes every row from the same formula the entry used, with your constants. ' +
       'It proves the model is arithmetic, not a list: the board re-ranks live, and the published values are what the fitted constants produce.</p>' +
       '<div class="card"><div class="sliders">' +
@@ -323,6 +324,12 @@
       '<input type="range" id="s-growth" min="0" max="1" step="0.01" value="' + m.growth_weight + '"></div>' +
       '<div class="slider"><label>Maturity range <output id="o-maturity">' + m.maturity_range.toFixed(2) + '</output></label>' +
       '<input type="range" id="s-maturity" min="0" max="1" step="0.01" value="' + m.maturity_range + '"></div>' +
+      '</div>' +
+      '<div class="valid-strip">' +
+      '<div><span>Leave-one-out</span><b>&times;' + v.loo_median_multiple_error + '</b><small>median error, ' + v.comps + ' peer comps</small></div>' +
+      '<div><span>Walk-forward</span><b>&times;' + v.walk_forward_median_multiple_error + '</b><small>median error, newer half</small></div>' +
+      '<div><span>Flat 0.25&times; multiple</span><b>&times;' + v.flat_loo_median_multiple_error + '</b><small>leave-one-out median error</small></div>' +
+      '<div><span>Size fit</span><b>R&sup2; ' + v.size_r2 + '</b><small>log-linear mcap/TVL vs TVL</small></div>' +
       '</div><div id="sandboxOut"></div>' +
       '<p class="sandbox-note"><button class="button ghost" type="button" id="sandboxReset">Reset to the fitted constants</button> ' +
       'Fitted: intercept ' + m.size_intercept + ', slope ' + m.size_slope + ', growth weight ' + m.growth_weight + ', maturity range ' + m.maturity_range + '.</p></div></section>';
@@ -365,15 +372,29 @@
     var chips = reasons.map(function (reason) {
       return '<span class="chip">' + esc(reason) + ' <b>' + DATA.integrity.excluded_by_reason[reason] + '</b></span>';
     }).join('');
+    var afReasons = Object.keys(DATA.integrity.above_floor_excluded_by_reason).sort(function (a, b) {
+      return DATA.integrity.above_floor_excluded_by_reason[b] - DATA.integrity.above_floor_excluded_by_reason[a];
+    });
+    var afChips = afReasons.map(function (reason) {
+      return '<span class="chip">' + esc(reason) + ' <b>' + DATA.integrity.above_floor_excluded_by_reason[reason] + '</b></span>';
+    }).join('');
     return '<section class="block"><h2>Integrity — what the board left out, and why</h2>' +
       '<p>' + DATA.integrity.excluded_early + ' pre-token protocols below the floor are not ranked, because each is a wrapped, staked or bridged product of a token that already trades. ' +
       'Ranking one as a launch would restate the market, not find a launch. ' + DATA.integrity.rankable_early + ' below-floor protocols passed the rule and were ranked.</p>' +
-      '<div class="chips">' + chips + '</div></section>';
+      '<div class="chips">' + chips + '</div>' +
+      '<p style="margin-top:12px">Above the floor, ' + DATA.integrity.above_floor_total + ' pre-token protocols are not on the watchlist. ' +
+      DATA.integrity.above_floor_ranked + ' of them pass every check the snapshot allows and are ranked as a separate above-floor tier — not as watchlist rows, because the snapshot carries no parent-protocol field, so the watchlist\u2019s parent check could not be applied to them. ' +
+      DATA.integrity.above_floor_excluded + ' fail a visible rule:</p>' +
+      '<div class="chips">' + afChips + '</div></section>';
   }
   function modelHtml() {
     var v = DATA.model_validation;
     var m = DATA.model;
-    return '<section class="block"><h2>How implied value is computed — and how it was tested</h2>' +
+    var bandRows = v.token_bands.map(function (b) {
+      return '<tr><td>Token rate, age ' + esc(b.label) + '</td><td class="num">' + Math.round(b.rate * 100) + '% of ' + b.peers + ' peers (' + b.with_token + ' record a token)</td></tr>';
+    }).join('') +
+      '<tr><td>Token rate, unknown age</td><td class="num">' + Math.round(v.token_rate_unknown * 100) + '% overall — the unknown-age bucket is dominated by token protocols</td></tr>';
+    return '<section class="block" id="model"><h2>How implied value is computed — and how it was tested</h2>' +
       '<p>Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.</p>' +
       '<div class="grid2"><div class="card"><h3>The formula</h3>' +
       '<div class="formula">implied = round( tvl &times; 10^(' + m.size_intercept + ' ' + m.size_slope + ' &times; log10(tvl)) &times; growth &times; maturity )</div>' +
@@ -390,11 +411,10 @@
       '<tr><td>Walk-forward, flat 0.25&times;</td><td class="num">MAE ' + v.flat_walk_forward_mae_log10 + ' log10</td></tr>' +
       '<tr><td>Growth predicts comps?</td><td class="num">r = ' + v.growth_correlation + ' — no, kept structural</td></tr>' +
       '<tr><td>Age predicts comps?</td><td class="num">r = ' + v.age_correlation + ' — no, kept structural</td></tr>' +
-      '<tr><td>Token rate, under 180 days</td><td class="num">' + Math.round(v.token_rate_young * 100) + '% of peers record a token</td></tr>' +
-      '<tr><td>Token rate, 180&ndash;730 days</td><td class="num">' + Math.round(v.token_rate_mid * 100) + '% of peers record a token</td></tr>' +
-      '<tr><td>Token rate, over 730 days</td><td class="num">' + Math.round(v.token_rate_old * 100) + '% of peers record a token</td></tr>' +
+      bandRows +
       '</tbody></table>' +
       '<p class="note" style="margin-top:10px">The fitted multiple beats the flat 0.25&times; on both held-out tests, so it is the model. ' +
+      'Band rates are raw peer shares, not smoothed — the 90–180d band is small (n=34) and its rate is honestly lower than the &lt;90d band\u2019s. ' +
       'The interval is honestly wide: the comps\u2019 mcap/TVL ratios span six orders of magnitude, so a row\u2019s true value is typically within ' + m.interval_factor + '&times; of its point estimate.</p></div></div></section>';
   }
 
@@ -419,7 +439,7 @@
       return '<li><b>' + esc(action) + '</b><span class="cost">' + esc(tail) + '</span></li>';
     }).join('');
     dialog.innerHTML = '<div class="detail-inner">' +
-      '<div class="detail-head"><div><span class="rank">Rank ' + row.rank + ' of ' + DATA.board_size + (isWatchlist(row) ? ' &middot; WATCHLIST' : '') + '</span>' +
+      '<div class="detail-head"><div><span class="rank">Rank ' + row.rank + ' of ' + DATA.board_size + (isWatchlist(row) ? ' &middot; WATCHLIST' : row.tier === 'above-floor' ? ' &middot; ABOVE-FLOOR TIER' : '') + '</span>' +
       '<h2 id="detail-title">' + esc(row.name) + '</h2>' +
       '<p class="sub">' + esc(row.category || 'Other') + ' on ' + esc((row.chains || []).join(', ') || 'an unnamed chain') + ' &middot; listed ' + esc(row.listed_at || 'date unknown') + '</p></div>' +
       '<button class="close" type="button" id="detailClose" aria-label="Close details">Close</button></div>' +
@@ -432,6 +452,7 @@
       '<div><span>Age with no token</span><b>' + fmtAge(row.age_days) + '</b></div>' +
       '<div><span>Maturity multiplier</span><b>' + fmtMult(row.maturity_multiplier) + '</b></div>' +
       '<div><span>Token odds (peers)</span><b>' + fmtOdds(row.token_odds) + '</b></div>' +
+      '<div><span>Odds band</span><b>' + esc(row.token_odds_band) + ' &middot; ' + row.token_odds_with_token + ' of ' + row.token_odds_peers + ' peers</b></div>' +
       '<div><span>Implied value</span><b>' + fmtUsdFull(row.implied_value_usd) + '</b></div>' +
       '</div>' +
       '<div class="interval"><div class="track"><i style="left:0;width:100%"></i><em style="left:' + left.toFixed(1) + '%"></em></div>' +
