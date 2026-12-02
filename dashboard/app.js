@@ -35,6 +35,12 @@
   }
   function fmtMult(n) { return n.toFixed(4); }
   function fmtOdds(n) { return Math.round(n * 100) + '%'; }
+  // The odds line under a row's value: the (category, age band) cell when one with at least
+  // 20 peers was used, else the age band. Both name the peer group the number came from.
+  function oddsSub(r) {
+    var basis = r.token_odds_cell ? r.token_odds_cell : r.token_odds_band;
+    return esc(basis) + ' &middot; ' + r.token_odds_with_token + '/' + r.token_odds_peers + ' peers';
+  }
 
   // The model, recomputed in the page from the same constants main.ts used, so the page can
   // check the number board.json carries and the sandbox can re-score the board live.
@@ -285,7 +291,7 @@
         '<span class="num">' + fmtUsd(r.implied_value_usd) + '</span></div>' +
         '<div class="sub" style="text-align:right">' + fmtUsd(r.value_low_usd) + ' \u2013 ' + fmtUsd(r.value_high_usd) + '</div></td>' +
         '<td class="num"><span class="odds">' + fmtOdds(r.token_odds) + '</span>' +
-        '<div class="sub">' + esc(r.token_odds_band) + ' &middot; ' + r.token_odds_with_token + '/' + r.token_odds_peers + ' peers</div></td></tr>';
+        '<div class="sub">' + oddsSub(r) + '</div></td></tr>';
     }).join('');
     return '<div class="panel"><div class="table-wrap"><table>' +
       '<caption>Pre-token protocols, strongest implied value first. Select a row for its model breakdown and farm plan.</caption>' +
@@ -387,6 +393,22 @@
       DATA.integrity.above_floor_excluded + ' fail a visible rule:</p>' +
       '<div class="chips">' + afChips + '</div></section>';
   }
+  function excludedHtml() {
+    var rows = DATA.excluded.map(function (x) {
+      return '<tr><td><div class="name"><b>' + esc(x.name) + '</b><span class="sub">' + esc(x.slug) + '</span></div></td>' +
+        '<td>' + esc(x.category || 'Other') + '</td>' +
+        '<td class="num">' + fmtUsd(x.tvl_usd) + '</td>' +
+        '<td>' + esc(x.side) + '</td>' +
+        '<td>' + esc(x.reason) + '</td></tr>';
+    }).join('');
+    return '<section class="block" id="excluded"><h2>Excluded, by name — every protocol accounted for</h2>' +
+      '<p>' + DATA.excluded.length + ' pre-token protocols are not on the board: 72 below the floor and 72 at or above it. ' +
+      'Each is a wrapped, staked or bridged product of a token that already trades, carries an exchange name, or ends in a version marker. ' +
+      'Together with the 198 ranked rows, that accounts for all 342 pre-token protocols in the snapshot — none is missing without a stated reason.</p>' +
+      '<div class="panel"><div class="table-wrap"><table class="plain" id="excludedTable">' +
+      '<caption>Protocols the board left out, with the reason for each.</caption>' +
+      '<thead><tr><th scope="col">Protocol</th><th scope="col">Category</th><th scope="col" class="num">TVL</th><th scope="col">Side of the floor</th><th scope="col">Reason left out</th></tr></thead><tbody>' + rows + '</tbody></table></div></div></section>';
+  }
   function modelHtml() {
     var v = DATA.model_validation;
     var m = DATA.model;
@@ -394,6 +416,9 @@
       return '<tr><td>Token rate, age ' + esc(b.label) + '</td><td class="num">' + Math.round(b.rate * 100) + '% of ' + b.peers + ' peers (' + b.with_token + ' record a token)</td></tr>';
     }).join('') +
       '<tr><td>Token rate, unknown age</td><td class="num">' + Math.round(v.token_rate_unknown * 100) + '% overall — the unknown-age bucket is dominated by token protocols</td></tr>';
+    var cellRows = v.token_cells.map(function (c) {
+      return '<tr><td>Token rate, ' + esc(c.category) + ' &middot; ' + esc(c.band) + '</td><td class="num">' + Math.round(c.rate * 100) + '% of ' + c.peers + ' peers (' + c.with_token + ' record a token)</td></tr>';
+    }).join('');
     return '<section class="block" id="model"><h2>How implied value is computed — and how it was tested</h2>' +
       '<p>Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.</p>' +
       '<div class="grid2"><div class="card"><h3>The formula</h3>' +
@@ -401,7 +426,7 @@
       '<p class="note" style="margin-top:10px">Size multiple = 10^(' + m.size_intercept + ' ' + m.size_slope + ' &times; log10(TVL)), clamped to [' + m.size_min + ', ' + m.size_max + ']: $50M TVL &rarr; 0.222, $500M &rarr; 0.074, $5B &rarr; 0.025. ' +
       'Growth = 1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 &times; ' + m.growth_weight + '. ' +
       'Maturity = ' + m.maturity_floor + ' + min(age, ' + m.maturity_days + 'd) / ' + m.maturity_days + ' &times; ' + m.maturity_range + '; unknown age uses ' + m.unknown_age_days + ' days. ' +
-      'Interval = implied &divide; ' + m.interval_factor + ' to implied &times; ' + m.interval_factor + '. Token odds are the share of peers in the row\u2019s age band that record a token — shown beside the value, never folded into it.</p></div>' +
+      'Interval = implied &divide; ' + m.interval_factor + ' to implied &times; ' + m.interval_factor + '. Token odds are the share of peers in the row\u2019s age band — or its (category, age band) cell when that cell holds at least 20 peers — that record a token, shown beside the value, never folded into it.</p></div>' +
       '<div class="card"><h3>Held-out validation — ' + v.comps + ' peer comps</h3>' +
       '<table class="plain"><tbody>' +
       '<tr><td>Log-linear size fit</td><td class="num">R&sup2; = ' + v.size_r2 + '</td></tr>' +
@@ -411,10 +436,13 @@
       '<tr><td>Walk-forward, flat 0.25&times;</td><td class="num">MAE ' + v.flat_walk_forward_mae_log10 + ' log10</td></tr>' +
       '<tr><td>Growth predicts comps?</td><td class="num">r = ' + v.growth_correlation + ' — no, kept structural</td></tr>' +
       '<tr><td>Age predicts comps?</td><td class="num">r = ' + v.age_correlation + ' — no, kept structural</td></tr>' +
-      bandRows +
+      bandRows + cellRows +
       '</tbody></table>' +
       '<p class="note" style="margin-top:10px">The fitted multiple beats the flat 0.25&times; on both held-out tests, so it is the model. ' +
       'Band rates are raw peer shares, not smoothed — the 90–180d band is small (n=34) and its rate is honestly lower than the &lt;90d band\u2019s. ' +
+      'Cell rates replace the band rate only where a (category, age band) cell holds at least 20 peers — two board rows move, flux-finance and marginfi-lending, from 79% to 91%. ' +
+      'Peer-3 also tested five more size terms (category offsets, chain count, size curvature, a robust refit) and kept none: none improved both held-out tests. ' +
+      'And it corrects the validation numbers: v1/v2 quoted the log+growth model\u2019s leave-one-out error (&times;3.76) for this pure-log model (&times;3.40) — the old harness tested kind.includes(\u2018g\u2019), and \u2018log\u2019 contains the letter g. ' +
       'The interval is honestly wide: the comps\u2019 mcap/TVL ratios span six orders of magnitude, so a row\u2019s true value is typically within ' + m.interval_factor + '&times; of its point estimate.</p></div></div></section>';
   }
 
@@ -452,7 +480,7 @@
       '<div><span>Age with no token</span><b>' + fmtAge(row.age_days) + '</b></div>' +
       '<div><span>Maturity multiplier</span><b>' + fmtMult(row.maturity_multiplier) + '</b></div>' +
       '<div><span>Token odds (peers)</span><b>' + fmtOdds(row.token_odds) + '</b></div>' +
-      '<div><span>Odds band</span><b>' + esc(row.token_odds_band) + ' &middot; ' + row.token_odds_with_token + ' of ' + row.token_odds_peers + ' peers</b></div>' +
+      '<div><span>' + (row.token_odds_cell ? 'Odds cell' : 'Odds band') + '</span><b>' + esc(row.token_odds_cell ? row.token_odds_cell : row.token_odds_band) + ' &middot; ' + row.token_odds_with_token + ' of ' + row.token_odds_peers + ' peers</b></div>' +
       '<div><span>Implied value</span><b>' + fmtUsdFull(row.implied_value_usd) + '</b></div>' +
       '</div>' +
       '<div class="interval"><div class="track"><i style="left:0;width:100%"></i><em style="left:' + left.toFixed(1) + '%"></em></div>' +
@@ -506,7 +534,7 @@
   function render() {
     app.innerHTML = '<div class="shell">' + headerHtml() + ledeHtml() + controlsHtml() +
       '<div id="boardWrap">' + (state.tab === 'pre' ? boardHtml() : liveHtml()) + '</div>' +
-      (state.tab === 'pre' ? sandboxHtml() + integrityHtml() + modelHtml() : '') +
+      (state.tab === 'pre' ? sandboxHtml() + integrityHtml() + excludedHtml() + modelHtml() : '') +
       '<footer>Data: DefiLlama protocol index, snapshot ' + esc(DATA.as_of) + ' (' + esc(DATA.source) + '). ' +
       'Model ' + esc(DATA.model_version) + ': a fitted peer-comps model. Implied values are estimates, not prices. ' +
       'A protocol is shown as pre-token when its record carries no token; that is not proof it has none.</footer></div>';

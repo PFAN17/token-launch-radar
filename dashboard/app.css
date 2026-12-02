@@ -85,11 +85,13 @@ section.block { margin-bottom: 16px; }
 section.block h2 { margin: 0 0 4px; font-size: 18px; }
 section.block > p { margin: 0 0 12px; color: var(--muted); max-width: 760px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.grid2 > * { min-width: 0; }
 @media (max-width: 760px) { .grid2, .kpis { grid-template-columns: 1fr 1fr; } .field input[type="search"] { width: 100%; } }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .card h3 { margin: 0 0 8px; font-size: 15px; }
 .formula { font-family: var(--mono); font-size: 13px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; white-space: nowrap; }
 table.plain { font-size: 13px; }
+table.plain th, table.plain td { white-space: normal; }
 table.plain td:first-child { color: var(--muted); width: 46%; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { background: var(--panel2); border: 1px solid var(--line2); border-radius: 999px; padding: 4px 10px; font-size: 13px; }
