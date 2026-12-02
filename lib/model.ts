@@ -30,9 +30,16 @@
 //     value, leaving 128 usable peer comps (mcap_usd > 0). Their mcap/TVL ratio falls hard with size:
 //     median 0.323 below $100M TVL, 0.104 at $100M-$1B, 0.032 at $1B-$10B, 0.013 above $10B.
 //   - A log-linear fit, log10(ratio) = 3.0247 - 0.4777 * log10(TVL), explains R² = 0.168 of the
-//     log-ratio. Held out it beats a flat multiple: leave-one-out mean absolute error 0.706 log10
-//     (median multiple error x3.76) against 0.785 (x5.07) for a flat 0.25; walk-forward (fit on the
-//     older half by listed_at, predict the newer half) 0.679 (x2.74) against 0.798 (x5.29).
+//     log-ratio. Held out it beats a flat multiple: leave-one-out mean absolute error 0.693 log10
+//     (median multiple error x3.40) against 0.785 (x5.07) for a flat 0.25; walk-forward (fit on the
+//     older half by listed_at, predict the newer half) 0.679 (x3.01) against 0.798 (x5.29).
+//     (v3 correction: v1/v2 quoted LOO 0.706 / x3.76 and walk-forward x2.74. Those were the
+//     log+growth model's numbers, not this model's: scratch/analyze.mjs dispatched on
+//     kind.includes('g'), and 'log' contains the letter g, so its "log" row silently fitted
+//     the growth term too. The shipped constants were always the pure-log fit; its true
+//     held-out numbers are the ones above, reproduced by the fixed analyze.mjs, by
+//     scratch/v3-fit.mjs, and by an independent PRESS check. The interval factor below is
+//     the corrected median out-of-sample error, x3.40.)
 //   - Growth and age do NOT predict a live token's mcap/TVL among the comps (growth r = -0.15, age
 //     r = -0.00; adding either term leaves the leave-one-out error unchanged or worse), so neither
 //     is fitted: both are structural terms with modest, stated weights. Growth rewards a hot streak
@@ -40,8 +47,24 @@
 //     no token, capped at 1.15. The negative growth coefficient a raw fit returns is an outlier
 //     artefact (two tiny-TVL protocols with collapsed TVL and huge legacy market caps); it is not
 //     used, because a model that pays less for growth would be perverse for a launch radar.
+//   - v3 tested five more size terms against this log model (scratch/v3-fit.mjs) and kept none:
+//     category offsets (LOO 0.692, walk-forward 0.679 — the walk-forward is exactly tied, so it
+//     fails the keep-only-if-both-improve rule), chain count (0.698 / 0.696), size curvature
+//     (0.698 / 0.676 — better walk-forward, worse leave-one-out), robust refit dropping the outer
+//     2.5% of residuals (0.698 / 0.686). A category x size interaction was not tried because its
+//     precondition (category offsets passing) failed. The log-linear size fit stands: it is the
+//     best held-out predictor among the families tested, and the extra terms are noise-level.
+//   - Token odds are category-aware where the data supports it (peer-3): a protocol takes the
+//     token rate of its (category, age band) cell when that cell holds at least 20 peers, else
+//     its age band's rate. Only four cells reach 20 peers, and only two can apply to a board row
+//     (Liquid Staking and Canonical Bridge are never ranked): Lending over 1095 days, 91.3%
+//     (21 of 23 peers, against the band's 79.1%), and Dexs over 1095 days, 79.2% (19 of 24,
+//     against 79.1% — no change). Two board rows move: flux-finance and marginfi-lending,
+//     79% to 91%. The cell rates beat the age-only rates held out (mean log-loss 0.6132 vs
+//     0.6140, Brier 0.2114 vs 0.2119 over all 758 protocols) — a small, real improvement, and
+//     the dashboard shows the cell beside the odds wherever one is used.
 //   - The interval is the honest one: the median out-of-sample error of the fitted multiple, so a
-//     row's true value is typically within 3.76x of its point estimate. Wide, because the comps'
+//     row's true value is typically within 3.40x of its point estimate. Wide, because the comps'
 //     ratios span six orders of magnitude; the point estimate is the median relation, not a promise.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
@@ -101,14 +124,16 @@ export const MODEL: ModelConstants = {
   maturity_range: 0.55,
   maturity_days: 1460,
   unknown_age_days: 365,
-  interval_factor: 3.76,
+  interval_factor: 3.4,
 };
 
-/** The model's version label: the dashboard names it and the rules quote it. peer-2 keeps the
- * peer-1 size fit (same constants, same held-out numbers) and refines two things: the token
- * odds use six age bands with peer counts instead of three, and the board adds an above-floor
- * tier of pre-token protocols that are not on the watchlist. */
-export const MODEL_VERSION = 'peer-2';
+/** The model's version label: the dashboard names it and the rules quote it. peer-3 keeps the
+ * peer-2 size fit (same constants — v3 tested five more size terms and kept none, see the header
+ * comment) and changes three things: the validation numbers are the corrected pure-log ones
+ * (LOO x3.40, walk-forward x3.01 — v1/v2 quoted the log+growth model's by a harness bug),
+ * token odds are category-aware where a (category, age band) cell holds at least 20 peers, and
+ * the dashboard accounts for every excluded protocol by name. */
+export const MODEL_VERSION = 'peer-3';
 
 /** The fitted model's validation, measured on the sealed snapshot's 128 peer comps. */
 export const MODEL_VALIDATION = {
@@ -117,12 +142,12 @@ export const MODEL_VALIDATION = {
   /** log-linear size fit: log10(mcap/TVL) = intercept + slope * log10(TVL). */
   size_r2: 0.168,
   /** Leave-one-out, predicting log10(mcap/TVL): mean absolute error, all 128 comps. */
-  loo_mae_log10: 0.706,
+  loo_mae_log10: 0.693,
   /** Leave-one-out median multiple error (10 ^ median |log error|). */
-  loo_median_multiple_error: 3.76,
+  loo_median_multiple_error: 3.4,
   /** Walk-forward (fit older half by listed_at, predict newer half): mean absolute error. */
   walk_forward_mae_log10: 0.679,
-  walk_forward_median_multiple_error: 2.74,
+  walk_forward_median_multiple_error: 3.01,
   /** The same errors for a flat 0.25 multiple, for comparison. */
   flat_loo_mae_log10: 0.785,
   flat_loo_median_multiple_error: 5.07,
@@ -145,6 +170,19 @@ export const MODEL_VALIDATION = {
     { label: '>1095d', rate: 0.791, peers: 163, with_token: 129 },
   ],
   token_rate_unknown: 0.549,
+  /** Category-aware odds (peer-3): the (category, age band) cells that hold at least 20
+   * peers, with their token rate. A row takes its cell's rate when one exists, else its
+   * age band's rate. Only four cells reach 20 peers; Liquid Staking and Canonical Bridge
+   * are never ranked, so only the Lending and Dexs cells over 1095 days can apply to a
+   * board row (flux-finance and marginfi-lending move 79% to 91%; the five Dexs rows
+   * round to the same 79%). Cell rates beat age-only rates held out over all 758
+   * protocols (mean log-loss 0.6132 vs 0.6140, Brier 0.2114 vs 0.2119). */
+  token_cells: [
+    { category: 'Lending', band: '>1095d', rate: 0.913, peers: 23, with_token: 21 },
+    { category: 'Dexs', band: '>1095d', rate: 0.792, peers: 24, with_token: 19 },
+    { category: 'Liquid Staking', band: '>1095d', rate: 0.724, peers: 29, with_token: 21 },
+    { category: 'Canonical Bridge', band: 'unknown age', rate: 0.565, peers: 23, with_token: 13 },
+  ],
 };
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
@@ -192,6 +230,8 @@ export interface BoardRow {
   token_odds_band: string;
   token_odds_peers: number;
   token_odds_with_token: number;
+  /** The (category, age band) cell the odds came from, when one with at least 20 peers exists; else null. */
+  token_odds_cell: string | null;
   model: {
     size_multiple: number;
     growth_pct: number;
@@ -222,6 +262,7 @@ export interface RadarRow {
   token_odds_band: string;
   token_odds_peers: number;
   token_odds_with_token: number;
+  token_odds_cell: string | null;
   tier: 'watchlist' | 'early' | 'above-floor';
   size_multiple: number;
   growth_multiplier: number;
@@ -271,6 +312,8 @@ export interface RadarData {
   above_floor_size: number;
   live_size: number;
   integrity: Integrity;
+  /** Every pre-token protocol the board left out, by name with its reason (144 rows). */
+  excluded: ExcludedRow[];
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -306,15 +349,23 @@ export function sizeMultiple(tvlUsd: number, model: ModelConstants): number {
 }
 
 /**
- * The peer token rate for an age: the share of protocols in the same finer age band that
- * record a token, with the band and its peer count, so the odds are visibly computed from
+ * The peer token rate for an age and a category: the share of protocols in the same finer age band
+ * that record a token, with the band and its peer count, so the odds are visibly computed from
  * peers' records. Unknown age takes the overall rate (54.9% of all 758 protocols): the
  * unknown-age bucket is dominated by token protocols, so its raw share is not a fair peer
  * rate for a protocol that records no token. Shown beside the value, never folded into it:
  * it is a base rate from peers' records, not a forecast for this protocol.
+ * Peer-3: when the protocol's (category, age band) cell holds at least 20 peers, the cell's
+ * rate replaces the band's rate — the cell is then named beside the odds, so the reader can
+ * see which peer group the number came from. Only four cells reach 20 peers, and only the
+ * Lending and Dexs cells over 1095 days can apply to a board row.
  */
-export function tokenOddsDetail(age: number | null): { odds: number; band: string; peers: number; with_token: number } {
-  if (age === null) return { odds: MODEL_VALIDATION.token_rate_unknown, band: 'unknown age', peers: 758, with_token: 416 };
+export function tokenOddsDetail(age: number | null, category: string | null = null): { odds: number; band: string; peers: number; with_token: number; cell: string | null } {
+  if (age === null) {
+    const cell = category === null ? undefined : MODEL_VALIDATION.token_cells.find((c) => c.category === category && c.band === 'unknown age');
+    if (cell !== undefined) return { odds: cell.rate, band: 'unknown age', peers: cell.peers, with_token: cell.with_token, cell: `${cell.category} · unknown age` };
+    return { odds: MODEL_VALIDATION.token_rate_unknown, band: 'unknown age', peers: 758, with_token: 416, cell: null };
+  }
   const bands = MODEL_VALIDATION.token_bands;
   const band =
     age < 90 ? bands[0]! :
@@ -323,7 +374,11 @@ export function tokenOddsDetail(age: number | null): { odds: number; band: strin
     age <= 730 ? bands[3]! :
     age <= 1095 ? bands[4]! :
     bands[5]!;
-  return { odds: band.rate, band: band.label, peers: band.peers, with_token: band.with_token };
+  if (category !== null) {
+    const cell = MODEL_VALIDATION.token_cells.find((c) => c.category === category && c.band === band.label);
+    if (cell !== undefined) return { odds: cell.rate, band: band.label, peers: cell.peers, with_token: cell.with_token, cell: `${cell.category} · ${cell.band}` };
+  }
+  return { odds: band.rate, band: band.label, peers: band.peers, with_token: band.with_token, cell: null };
 }
 
 /** The peer token rate for an age, as a bare number. */
@@ -345,6 +400,7 @@ export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: Mo
   odds_band: string;
   odds_peers: number;
   odds_with_token: number;
+  odds_cell: string | null;
 } {
   const age = ageDays(asOf, protocol.listed_at);
   const sizeMult = sizeMultiple(protocol.tvl_usd, model);
@@ -357,8 +413,8 @@ export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: Mo
   const implied = Math.max(1, Math.round(protocol.tvl_usd * sizeMult * growthMult * maturityMult));
   const low = Math.max(1, Math.round(implied / model.interval_factor));
   const high = Math.max(implied, Math.round(implied * model.interval_factor));
-  const odds = tokenOddsDetail(age);
-  return { implied, low, high, sizeMult, growthPct, growthMult, maturityMult, age, odds: odds.odds, odds_band: odds.band, odds_peers: odds.peers, odds_with_token: odds.with_token };
+  const odds = tokenOddsDetail(age, protocol.category);
+  return { implied, low, high, sizeMult, growthPct, growthMult, maturityMult, age, odds: odds.odds, odds_band: odds.band, odds_peers: odds.peers, odds_with_token: odds.with_token, odds_cell: odds.cell };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -470,6 +526,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     token_odds_band: s.v.odds_band,
     token_odds_peers: s.v.odds_peers,
     token_odds_with_token: s.v.odds_with_token,
+    token_odds_cell: s.v.odds_cell,
     model: {
       size_multiple: round4(s.v.sizeMult),
       growth_pct: s.v.growthPct,
@@ -674,6 +731,39 @@ export function integrityOf(snapshot: Snapshot): Integrity {
   };
 }
 
+/** One protocol the board left out, and why: the accountability table's row. */
+export interface ExcludedRow {
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  reason: string;
+  /** Whether the protocol sits below the watchlist floor or at/above it. */
+  side: 'below floor' | 'above floor';
+}
+
+/**
+ * Every pre-token protocol not on the watchlist that the exclusion rule leaves out, by TVL:
+ * 72 below the floor and 72 at or above it. The integrity strip gives the counts by reason;
+ * this is the same set by name, so no protocol in the snapshot is unaccounted for — a reader
+ * can check that every pre-token protocol is either on the board, on the live set aside, or
+ * listed here with its reason.
+ */
+export function excludedRows(snapshot: Snapshot): ExcludedRow[] {
+  const watchSet = new Set(snapshot.watchlist);
+  return snapshot.protocols
+    .filter((p) => !watchSet.has(p.slug) && isPreToken(p) && exclusionReason(p) !== null)
+    .map((p) => ({
+      slug: p.slug,
+      name: p.name,
+      category: p.category,
+      tvl_usd: p.tvl_usd,
+      reason: exclusionReason(p)!,
+      side: p.tvl_usd < snapshot.floor_usd ? 'below floor' as const : 'above floor' as const,
+    }))
+    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+}
+
 /** A board row's compact form for data.js, with the farm plan generated in the page. */
 export function radarRow(row: BoardRow): RadarRow {
   return {
@@ -694,6 +784,7 @@ export function radarRow(row: BoardRow): RadarRow {
     token_odds_band: row.token_odds_band,
     token_odds_peers: row.token_odds_peers,
     token_odds_with_token: row.token_odds_with_token,
+    token_odds_cell: row.token_odds_cell,
     tier: row.tier,
     size_multiple: row.model.size_multiple,
     growth_multiplier: row.model.growth_multiplier,
@@ -720,6 +811,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     above_floor_size: aboveFloor,
     live_size: live.length,
     integrity: integrityOf(snapshot),
+    excluded: excludedRows(snapshot),
     rows: board.map(radarRow),
     live,
   };
